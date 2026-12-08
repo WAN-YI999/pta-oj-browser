@@ -30,11 +30,11 @@
 |---|---|---|---|
 | 1 开会话 | `. .\skills\pta-oj-browser\scripts\bsk-oj.ps1` 然后 `$sid = Start-OjSession -Url "<题目URL>"` | 会话 id | 有 id 就进下一步 |
 | 2 列题 | `Get-PtaProblems` | 标题 + 题目清单 | 确认要做的题号，问用户范围 |
-| 3 读题 | `Read-PtaStatement` | Title/Body/SampleIn/SampleOut | 复述题意，指出函数题只写函数体 |
+| 3 读题 | `$problem = Read-PtaStatement` | ProblemId/PageUrl/Body/Blocks | 复述题意，指出函数题只写函数体 |
 | 4 写解 | 你直接写出 Python 代码，让用户存成 `pta\<题号>\main.py` | ok | 同时给出 `cases.json` 内容 |
 | 5 验样例 | `python skills\pta-oj-browser\scripts\local-judge.py pta\<题号>\main.py --cases pta\<题号>\cases.json` | n/n passed | 不是全过就先修代码 |
-| 6 填码 | `Set-PtaCode -File pta\<题号>\main.py` | 返回对象（Match=True/False） | Match=False 就重填，别提交 |
-| 7 提交 | `Invoke-PtaSubmit` 然后 `Wait-PtaVerdict` | 判题关键词 | 答案正确→下一题；错误→读第一个失败用例再改 |
+| 6 自动填码 | `Set-PtaCode -File pta\<题号>\main.py -PageUrl $problem.PageUrl` | Match=True 且 SubmitDisabled=False | 两项都满足才提交 |
+| 7 提交 | `Invoke-PtaSubmit -File pta\<题号>\main.py -PageUrl $problem.PageUrl` 后查看本题新增提交。具备终端执行能力时优先使用 `Invoke-PtaProblem` | 新记录的判题状态 | 答案正确→下一题；错误→读第一个失败用例再改 |
 
 每做完一题，输出一行记录：`7-3 | 答案正确 | 1 次`。
 
@@ -42,13 +42,13 @@
 
 1. 每个页面动作前都要 `bsk cooperate sync` 拿 `context_id`；`Sync-Ctx` 已经封装了。
 2. 读页面用 `Invoke-BskJs`（内部走 `evaluate --unverified`）。
-3. **页面上有 5 个代码编辑器**：`[ Python ]`、`[ in ]`、`[ out ]` 和答案编辑器。
+3. **页面上可能有多个代码编辑器**：`[ Python ]`、`[ in ]`、`[ out ]` 和答案编辑器。
    答案编辑器是唯一 `contenteditable="true"` 的 `.cm-editor`（别按面板文字判），`Set-PtaCode` 会自动定位；不要用 `.cm-content` 裸选择器。
 4. 函数题只写函数体，不要把裁判程序里的 `input()`/`print` 抄进答案。
 5. 提交次数有限：本地样例没全过、`Match` 不为 True 时一律不许提交。
 6. 判题出现「评测中/等待评测」要等，不要连点提交。
 7. 文件上传、验证码、滑块：直接告诉用户「这一步必须你手动做」。
-8. 会话空闲约 5 分钟会被回收；报 `会话已失效` 就重新 `Start-OjSession`，别从头再来。
+8. 会话可能因 daemon 的空闲设置被回收；报 `会话已失效` 就重新 `Start-OjSession`，别从头再来。
 
 ### 输出格式
 
@@ -62,9 +62,9 @@
 
 | 用户说 | 你回 |
 |---|---|
-| `cooperation_sync_required` | 重新 `Sync-Ctx` 再执行同一动作一次；还不行就看页面是否在跳转 |
+| `cooperation_sync_required` | 只读动作可重新同步。提交结果未知时先查本题新增提交 |
 | `observation_changed` | 改用 `Invoke-BskJs`（`--unverified`） |
-| 填完内容不对 | 检查是不是写进了 `[ in ]` 样例块，重新 `Set-PtaCode` |
+| 编辑器内容与本地答案不同 | 核对题目和编辑器状态，修复后重新填码 |
 | `答案错误` | 让用户把判题详情里第一个失败用例的输入/期望/实际贴回来，再改 |
 | 页面 30 秒没反应 | 让用户 `bsk screenshot --out out\check.png` 并回报画面 |
 
