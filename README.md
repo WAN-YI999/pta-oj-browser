@@ -1,75 +1,99 @@
 # pta-oj-browser
 
-把「bsk 控浏览器 + PTA 做题」打包成一个可迁移的 agent 技能。
+一套面向 AI 助手的拼题 A（PTA）操作技能。AI 负责理解题意、写解和修改答案，PowerShell 工具通过 BrowserSkill 操作已登录的 Edge，完成读题、验样例、填码、提交和判题回读。
 
-- 主文件：`SKILL.md`（YAML frontmatter + 操作流程）
-- 参考：`references/bsk-mechanics.md`（bsk 0.5.x 实测坑位）、`references/pta-page.md`（页结构与 JS 片段）
-- 脚本：`scripts/bsk-oj.ps1`（会话/同步/读写/判题）、`scripts/local-judge.py`（本地跑样例）
+**第一次使用** · [安装与自检](#安装与自检) · [运行一道题](#运行一道题) · [恢复判题与批量运行](#恢复判题与批量运行)
 
-## 依赖
+## 安装与自检
 
-| 依赖 | 说明 |
-|---|---|
-| `bsk`（BrowserSkill CLI） | 建议 0.5.x，与 Edge 扩展协议一致；`bsk status --json` 里 `version_skew` 必须是 false |
-| Edge + BrowserSkill 扩展 | 已登录 pintia.cn，扩展显示「已连接」 |
-| Python 3 | 跑 `local-judge.py`（只用标准库） |
-| PowerShell 5.1+ | `scripts/bsk-oj.ps1`；其他 shell 照 `references/bsk-mechanics.md` 里的命令改写即可 |
+需要 Windows、PowerShell 5.1+、Python 3，以及已安装 [BrowserSkill](https://github.com/Tencent/BrowserSkill) 扩展并登录 PTA 的 Edge。仓库以 BSK 0.5.0 为验证基线，CLI、后台进程和扩展需要使用兼容协议。
 
-## 快速验证
+1. 从仓库获取完整目录。安装为 agent skill 时，将该目录放入 agent 的技能目录，保留 [SKILL.md](SKILL.md)、[scripts/](scripts/) 和 [references/](references/)。也可直接从仓库根目录在 PowerShell 中运行。
+2. 执行 `bsk status --json`。确认后台进程可用、浏览器列表包含 Edge，且无协议版本不匹配。
+3. 如果独立后台进程被 Windows Job Object 拦截，在可持续运行的终端中启动前台进程，再从执行 Skill 的终端重新检查状态。
 
 ```powershell
-bsk status --json                                   # daemon + 浏览器在线
-. .\scripts\bsk-oj.ps1
-$sid = Start-OjSession -Url "<PTA 题目链接>"
-$ctx = Sync-Ctx
-Invoke-BskJs "document.title"                       # 返回页面标题即链路通了
+bsk daemon start --foreground --daemon-idle 2h --session-idle 30m
 ```
 
-## 装到别的 agent
+如果出现管道访问拒绝，请检查命令和 daemon 是否运行在可访问同一管道的上下文。更多诊断见 [BSK 环境与会话说明](references/bsk-mechanics.md)。
 
-**Claude Code / Codex / Cursor**（技能目录，按你的 agent 选一个）：
+## 运行一道题
+
+### 1. 读取题面
+
+在仓库根目录加载脚本，并用包含 `problemSetProblemId` 的题目链接开会话。
 
 ```powershell
-# Claude Code
-Copy-Item -Recurse . "$env:USERPROFILE\.claude\skills\pta-oj-browser"
-# Codex
-Copy-Item -Recurse . "$env:USERPROFILE\.agents\skills\pta-oj-browser"
-# Cursor
-Copy-Item -Recurse . "$env:USERPROFILE\.cursor\skills\pta-oj-browser"
+. ./scripts/bsk-oj.ps1
+$null = Start-OjSession -Url '<PTA 具体题目链接>'
+$problem = Read-PtaStatement
+$problem | Select-Object ProblemId, Title, ResourceLimits, Samples, SamplePairsComplete
 ```
 
-安装时保留 `SKILL.md`、`references/` 和 `scripts/`，自动化入口会加载相邻脚本。
+如果从题集开始，可用 `Get-PtaProblems` 获取题目链接与可识别的通过状态。处理未完成题时跳过 `Accepted`，状态不明时用提交列表核对。`SamplePairsComplete=False` 时查看原始 `Blocks`，核对每组输入与输出后再生成测试用例。
 
-**OpenViking**（跨机器共享）：
+### 2. 准备答案与样例
 
+每题在自己的工作目录保存答案和样例。`cases.json` 是非空数组，每组的 `in` 和 `out` 都是字符串，保留有意义的空白和换行。
+
+```json
+[
+  { "in": "3\n", "out": "Wed\n" }
+]
 ```
-add_skill(path="<本目录绝对路径>")            # 会返回一次性上传 URL，把目录打成 zip 传上去
-add_skill(path="<dir>", target_uri="viking://agent/skills")   # 需要账号内共享时
+
+函数题把待提交的函数或类放进 `main.py`。另建 `judge.py` 导入答案并按题面裁判程序调用它，提交时只填 `main.py`。
+
+### 3. 验样例、自动填码并提交
+
+以下命令会实际提交。`AttemptPath` 的父目录须已存在。
+
+```powershell
+$run = @{
+    PageUrl     = $problem.PageUrl
+    File        = './pta/7-10/main.py'
+    Cases       = './pta/7-10/cases.json'
+    AttemptPath = './pta/7-10/attempt-01.json'
+}
+# 函数题添加：$run.JudgeFile = './pta/7-10/judge.py'
+Invoke-PtaProblem @run
 ```
 
-**其他 agent**：任何能执行 shell 的 agent 都能用——把 `SKILL.md` 放进它的技能/提示目录，
-或直接把 `SKILL.md` 正文当任务说明喂给它。
+工具先验证本地样例，再保存当前题的提交基线，通过 CodeMirror 自动写入并回读答案。只有 `Match=True` 且 `SubmitDisabled=False` 才继续。原生点击前还会复核题目、答案和按钮，随后从提交列表找本题唯一新增的提交 ID，并按该 ID 跟踪结果和得分。仅需填码时，可单独运行 `Set-PtaCode -File $run.File -PageUrl $run.PageUrl`。
 
-**豆包电脑版**（没有本地技能目录，只能走智能体提示词）：
-新建智能体 → 「人设与回复逻辑」粘贴 `variants/doubao-智能体提示词.md` 里的正文 →
-知识库可选上传 `references/*.md`。豆包不能执行命令，所以是「它出命令、你执行、贴回结果」的协作模式。
+## 恢复判题与批量运行
 
-## 迁移检查清单
+重新运行 `Invoke-PtaProblem @run` 时，使用原来的 `AttemptPath`。已有尝试日志会进入恢复流程，只追踪原有提交。
 
-- [ ] `bsk` 在 PATH，或 `$env:BSK_EXE` 指向可执行文件
-- [ ] daemon 由**持久任务/用户终端**启动（agent 的 Job Object 杀得掉它）
-- [ ] CLI 版本与扩展协议一致（`bsk update` 后重启 daemon）
-- [ ] 技能目录里没有写死的个人路径（脚本用 `$env:USERPROFILE`、`$PSScriptRoot`）
-- [ ] `.ps1` 是 UTF-8 **with BOM**，否则 PowerShell 5.1 读中文会语法错
+| 状态 | 含义与下一步 |
+| --- | --- |
+| `Finished` | 已绑定提交 ID，并读到终态。以 `Verdict` 和 `Score` 判断结果。 |
+| `Pending` | 已找到提交记录，仍在等待终态。用原日志继续查询。 |
+| `Unknown` | 尚未确认本次提交记录。用原日志恢复，避免重复点击。 |
+| `Ambiguous` | 有多个候选记录。核对 PTA 提交列表后再处理。 |
+| `Blocked` | 页面、答案或记录结构未通过检查。按 `Reason` 定位原因。 |
+| `SampleFailed` | 本地样例未通过。先修正答案或样例。 |
 
-## 已知限制
+需要批量运行时，调用 `Invoke-PtaBatch -Manifest ./pta/batch.json`。清单是对象数组，每项包含 `PageUrl`、`File`、`Cases`、`AttemptPath`，函数题可附 `JudgeFile`。文件路径相对于清单所在目录。批处理遇到未完成或待确认状态会停在当前题。
 
-- 文件上传、验证码、滑块做不了，必须人工。
-- 自动判题依赖可见提交表的题目 ID、提交 ID 和状态。页面结构未知时提交会停下。
-- 只在 Windows + Edge 上实测；换 macOS/Linux 时把命令串改成 bash 即可，逻辑不变。
+## 多文件题
 
-## 批量运行与验证
+多文件题按题面选择入口。浏览器内可编辑的题，打开文件树中指定的文件，核对路径和内容后提交。要求上传 ZIP 的题，保留指定的目录层级。若题目要求 `src/answer.py`，压缩包内也应有该路径。等待上传通过且提交按钮启用，再点提交。详见 [PTA 页面结构与多文件题](references/pta-page.md)。
 
-`Invoke-PtaBatch -Manifest ./pta/batch.json` 按顺序运行已准备好答案和样例的题。清单为对象数组，字段有 `PageUrl`、`File`、`Cases`、`AttemptPath`，函数题可附 `JudgeFile`。文件路径相对于清单目录，同一次尝试必须使用原日志。
+## 验证与仓库结构
 
-`pwsh -NoProfile -File ./scripts/test-pta-workflow.ps1` 验证点击回执丢失、历史判题和队列恢复。
+```powershell
+pwsh -NoProfile -File ./scripts/validate-skill.ps1
+pwsh -NoProfile -File ./scripts/test-pta-workflow.ps1
+```
+
+- [SKILL.md](SKILL.md) · AI 的入口手册与操作流程。
+- [scripts/bsk-oj.ps1](scripts/bsk-oj.ps1) · BSK 会话、页面读取和自动填码。
+- [scripts/pta-workflow.ps1](scripts/pta-workflow.ps1) · 单题、批量、提交关联和中断恢复。
+- [scripts/local-judge.py](scripts/local-judge.py) · 本地样例验证。
+- [经验记录](references/lessons.md) · 实测失败、复现证据和恢复方法。
+- [变更记录](CHANGELOG.md) · 各版本更新内容。
+- [豆包提示词](variants/doubao-智能体提示词.md) · 无终端权限时的逐步协作流程。
+
+v1.4 的离线回归覆盖点击回执丢失、历史判题、队列恢复和样例门槛。真实 PTA 的题面、提交记录关联以及两种多文件题入口已在 Edge 验证。BSK 连接下的 v1.4 全链路仍待联调。
