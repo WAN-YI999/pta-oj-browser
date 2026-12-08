@@ -2,13 +2,13 @@
 name: pta-oj-browser
 description: 用浏览器自动化（bsk / BrowserSkill）在 PTA（pintia.cn，拼题A）上读题、写解、本地验样例、填代码并提交判题；含环境自检、选择器核对和已知坑位。用户说「帮我做 PTA 题」「拼题A 作业」「在 pintia 上提交代码」「OJ 刷题」时使用。
 metadata:
-  version: "1.0"
+  version: "1.4"
   platform: windows-first
 ---
 
 # PTA 浏览器做题
 
-用已登录的浏览器把 PTA 的题面读下来，在本地写解、验样例，再填进页面的代码框提交判题。
+用已登录的浏览器读取 PTA 题面，在本地写解、验样例，再按题目规则输入代码并提交判题。
 核心链路：`bsk`（BrowserSkill CLI）→ 守护进程 → 浏览器扩展 → pintia.cn 页面。
 
 ## 先决条件（每轮都查，别假设还活着）
@@ -26,35 +26,46 @@ bsk status --json          # 需要 daemon_version / browsers 非空 / version_s
 
 1. **开会话 + 打开题集**
    ```powershell
-   bsk session start --json                            # 空闲回收由 daemon 的 --session-idle 决定
-   $s = bsk cooperate sync --session $sid --json | ConvertFrom-Json
-   bsk navigate "https://pintia.cn/problem-sets/<setId>/exam/problems/type/6?problemSetProblemId=<pid>" `
-       --session $sid --context $s.context_id --observation $s.observation_id --json
+   . .\scripts\bsk-oj.ps1
+   $sid = Start-OjSession -Url '<PTA 题目链接>'
    ```
-   `navigate` 单独给 `--context` 会被拒（`observation_required`）；不想取 observation 就用
-   `bsk evaluate "location.href='<url>'" --session $sid --context $s.context_id --unverified --json` 再等 5~6 秒。
+   导航使用当前同步回执，等待目标地址和答案编辑器就绪。会话失效后重建会话，再恢复原尝试日志。
 
 2. **枚举题目**：用 `scripts/bsk-oj.ps1` 的 `Get-PtaProblems`，或 `references/pta-page.md` 里的 JS 片段。
-   拿到 `[{题号, 标题, problemSetProblemId}]`，确认这次要做哪几题。
+   保留每题的页面链接和状态。处理未完成题时跳过 `Accepted`，状态不明的题先用提交列表核对。
 
-3. **读题**：`Read-PtaStatement` 取题面纯文本（含输入/输出样例、函数题接口定义）。
+3. **读题**：保存 `$problem = Read-PtaStatement`。核对 `ProblemId` 和题号。
+   后续操作传入 `PageUrl`，从 `Samples` 取配对样例，从 `ResourceLimits` 取页面限制。
+   `SamplePairsComplete=False` 时根据原始 `Blocks` 核对样例后再准备测试文件。
    函数题（type 3/6）只填函数体，**不要**把裁判测试程序的 `input()` 抄进答案。
 
-4. **本地写解 + 验样例**：每题一个目录，例如 `pta/7-10/main.py`，
-   样例写进 `pta/7-10/cases.json`，用 `scripts/local-judge.py` 跑一遍。
-   样例会暴露格式陷阱（多余空格、行尾换行、多组数据），比提交后看 WA 快得多。
+4. **本地写解 + 验样例**：每题一个目录，例如 `pta/7-10/`。答案放进 `main.py`，
+   样例存为 `cases.json`，格式为非空数组，例如 `[{"in":"3\n","out":"Wed\n"}]`。
+   ```powershell
+   python scripts/local-judge.py pta/7-10/main.py --cases pta/7-10/cases.json
+   ```
+   函数题在同目录建 `judge.py`，从 `main.py` 导入待测函数，再按题面裁判程序读取输入、调用函数并输出。
+   本地验样例时把命令里的 `main.py` 换成 `judge.py`，第 5 步仍填 `main.py`。
+   脚本返回 0 才进入填码。失败时先看超时、退出码和 stderr，再比较期望输出与实际输出。
 
-5. **填代码**：`Set-PtaCode -File pta/7-10/main.py`。
-   答案编辑器是唯一 `contenteditable="true"` 的 `.cm-editor`——**不要**按面板文字判（题面里 `[ Python ]`/`[ in ]`/`[ out ]` 块的首行可能是「复制内容」）。
-   写入走 CodeMirror 6 的 `EditorView.dispatch`（`#pta-answer .cm-content` 上的 `cmTile.view`）；
-   `bsk fill`、剪贴板、`beforeinput` 都写不进去。写完回读 `view.state.doc.toString()` 与文件**逐字**比对。
+5. **自动填码**：`$fill = Set-PtaCode -File pta/7-10/main.py -PageUrl $problem.PageUrl`。
+   直接写入唯一的可编辑 CodeMirror 6 实例，并精确回读内容。
+   只有 `$fill.Match -eq $true -and $fill.SubmitDisabled -eq $false` 时才进入提交。
 
-6. **提交**：确认「提交本题作答」的 `disabled === false`（为 `true` 说明代码没进页面状态，回去修编辑器定位），
-   给按钮打 id 后用 `bsk click` **原生点击**——JS 的 `button.click()` 不产生提交记录。
-   判题用 `Wait-PtaVerdict` 轮询；出现「排队中，前方还有 N 个提交」是队列，点「刷新」等待，别重复提交。
+6. **验题、提交并追踪**：有授权的题目使用同一个入口执行本地验证、填码和提交。
+   ```powershell
+   Invoke-PtaProblem -PageUrl $problem.PageUrl -File pta/7-10/main.py `
+     -Cases pta/7-10/cases.json -AttemptPath pta/7-10/attempt-01.json
+   ```
+   函数题附上 `-JudgeFile pta/7-10/judge.py`。上面的入口会自行填码，第 5 步也可单独用于只填码。
+   同一尝试始终复用同一个日志路径。`Pending`、`Unknown` 时继续用该路径查记录，禁止创建新日志重放点击。
+   页面记录结构无法识别时返回 `Blocked`。记录定位要求见 `references/pta-page.md`。
 
-7. **记录**：把每题的结果写进一张表（题号 / 结果 / 得分 / 尝试次数 / 备注），交付时给用户。
-   失败的题先看判题详情里**第一个**出错用例，别盲改。
+7. **记录**：从尝试日志汇总题号、提交编号、判题结果、得分和次数。
+   判题已结束且需要修改答案时，先审查可见的第一个失败用例，再准备新版本与下一次尝试。
+   多题可用 `Invoke-PtaBatch -Manifest <清单>`，遇到未确认状态会停在当前题。
+
+多文件题按 `references/pta-page.md` 中的文件树或 ZIP 流程执行。常规单题入口用于函数题和编程题。
 
 ## 铁律（都是踩过的坑）
 
@@ -62,7 +73,7 @@ bsk status --json          # 需要 daemon_version / browsers 非空 / version_s
 |---|---|
 | 每个 DOM 动作前 `bsk cooperate sync`，**一次同时取 `context_id` 和 `observation_id`** | 只给 context 会 `permission_denied / observation_required`；带秒级计时器的页面里 observation 1 秒就失效，sync 与动作要连着做 |
 | 答案编辑器按 `contenteditable="true"` 认，不按面板文字 | 面板首行可能是「复制内容」，`[` 判定会误命中题面块；遗留的重复 `#pta-answer` 会命中旧元素 |
-| 填码用 `EditorView.dispatch`（`.cm-content` 的 `cmTile.view`） | `fill` / paste / Ctrl+V / `beforeinput` 在 CM6 页面上都写不进去 |
+| 写入用 CodeMirror 6 的 `EditorView.dispatch`，回读用 `state.doc` | PTA 的剪贴板输入可能不可用 |
 | 提交前先看按钮 `disabled`，再用原生 `bsk click` | JS `.click()` 不可信事件，不产生记录；`disabled` 为 true 时会被静默吞掉 |
 | `evaluate` 用 `--unverified`，脚本自己做前置检查 | 严格 observation 是单次且易失效，动态页面必然 `observation_changed` |
 | 动作失败不要重放同一动作，先 `evaluate` 看页面现状 | 重放可能重复提交，成绩不可逆 |
@@ -81,6 +92,8 @@ bsk status --json          # 需要 daemon_version / browsers 非空 / version_s
 - `references/lessons.md` —— **append-only 经验库**，踩到新坑就往这里加一条
 - `scripts/bsk-oj.ps1` —— 会话守护、sync+动作封装、PTA 专用读写函数
 - `scripts/local-judge.py` —— 按 `cases.json` 在本地跑样例比对
+- `scripts/pta-workflow.ps1` —— 题目导航、尝试日志、判题关联和批量入口，由 `scripts/bsk-oj.ps1` 加载
+- `scripts/test-pta-workflow.ps1` —— 离线检查旧结果、点击回执丢失、排队恢复和提交门槛
 - `scripts/validate-skill.ps1` —— 改完自查：frontmatter/绝对路径/密钥/引用/语法/BOM
 
 ## 维护：发现问题怎么回写

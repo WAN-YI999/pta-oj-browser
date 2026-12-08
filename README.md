@@ -20,7 +20,7 @@
 ```powershell
 bsk status --json                                   # daemon + 浏览器在线
 . .\scripts\bsk-oj.ps1
-$sid = Start-OjSession -IdleMinutes 30
+$sid = Start-OjSession -Url "<PTA 题目链接>"
 $ctx = Sync-Ctx
 Invoke-BskJs "document.title"                       # 返回页面标题即链路通了
 ```
@@ -38,7 +38,7 @@ Copy-Item -Recurse . "$env:USERPROFILE\.agents\skills\pta-oj-browser"
 Copy-Item -Recurse . "$env:USERPROFILE\.cursor\skills\pta-oj-browser"
 ```
 
-只保留 `SKILL.md` 也能用：正文引用的 `references/`、`scripts/` 是加速件，缺了照样能照文档手动执行命令。
+安装时保留 `SKILL.md`、`references/` 和 `scripts/`，自动化入口会加载相邻脚本。
 
 **OpenViking**（跨机器共享）：
 
@@ -65,5 +65,11 @@ add_skill(path="<dir>", target_uri="viking://agent/skills")   # 需要账号内�
 ## 已知限制
 
 - 文件上传、验证码、滑块做不了，必须人工。
-- 判题结果依赖页面文案关键词匹配，站点改版要先跑 `references/pta-page.md` 的核对脚本。
+- 自动判题依赖可见提交表的题目 ID、提交 ID 和状态。页面结构未知时提交会停下。
 - 只在 Windows + Edge 上实测；换 macOS/Linux 时把命令串改成 bash 即可，逻辑不变。
+
+## 批量运行与验证
+
+`Invoke-PtaBatch -Manifest ./pta/batch.json` 按顺序运行已准备好答案和样例的题。清单为对象数组，字段有 `PageUrl`、`File`、`Cases`、`AttemptPath`，函数题可附 `JudgeFile`。文件路径相对于清单目录，同一次尝试必须使用原日志。
+
+`pwsh -NoProfile -File ./scripts/test-pta-workflow.ps1` 验证点击回执丢失、历史判题和队列恢复。
