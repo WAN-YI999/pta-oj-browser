@@ -70,15 +70,22 @@ JSON.stringify([].slice.call(document.querySelectorAll('a[href*="problemSetProbl
 | `SampleIn` / `SampleOut` | 从 `[ in ]` / `[ out ]` 块取，**干净无行号** |
 | `Template` | 第一个 `[ ... ]` 块（函数接口定义 / 裁判程序） |
 | `Blocks` | 全部块 `{label,text}` |
+| `PageUrl` / `ProblemId` | 题目地址和题目 ID |
+| `Samples` / `SamplePairsComplete` | 成对的样例原文和配对是否完整 |
+| `ResourceLimits` | 代码长度、时间和内存限制的页面原文 |
+| `FunctionInterface` / `JudgeProgram` | 按页面小节分别提取的函数接口与裁判测试程序 |
 
 函数题：只实现 `Template` 里声明的函数，不要把裁判程序里的 `input()`/`print` 流程抄进答案。
 
 ## 填代码
 
+答题页的剪贴板输入可能不可用。自动填码直接调用 CodeMirror 编辑接口。只有 `Match=True` 且 `SubmitDisabled=False` 时才进入提交。
+
 ```powershell
 . .\scripts\bsk-oj.ps1
 Set-OjSession $sid
-Set-PtaCode -File .\pta\7-10\main.py      # 自动定位 contenteditable 编辑器、dispatch 覆盖、逐字回读校验
+$problem = Read-PtaStatement
+Set-PtaCode -File .\pta\7-10\main.py -PageUrl $problem.PageUrl
 ```
 
 手工等价步骤（`bsk fill` / 剪贴板 / `beforeinput` 在这里都写不进去）：
@@ -103,43 +110,17 @@ Set-PtaCode -File .\pta\7-10\main.py      # 自动定位 contenteditable 编辑�
 
 ## 提交与判题
 
-提交按钮文本是 `提交本题作答`（`innerText.replace(/\s+/g,'')` 后精确匹配）。
-**必须用原生点击**：JS 的 `b.click()` 是不可信事件，页面不会生成提交记录。
+`Invoke-PtaProblem` 在验样例通过后，读取题目页的可见提交表，保存已有提交编号，再核对填码结果并点击一次。
 
-```powershell
-# 1) 先确认没被禁用（disabled=true 说明代码没进页面状态，先回去修编辑器定位）
-# 2) 打 id 再原生点
-bsk click '#pta-submit' --session $s --context $c --observation $o --json
-```
+题目页导航栏的「提交列表」指向同题集的 `/exam/submissions`。对应行的「题目」链接包含 `problemSetProblemId`，「查看」链接末段是提交 ID。「状态」「分数」列提供判题结果和得分。只在当前账号自己的提交视图执行，避免同时从另一标签页或设备提交同一道题。结构未知时返回 `Blocked`，不会点击。
 
-打 id 的 JS：
+同一次尝试始终复用同一个尝试日志。`Unknown` 表示尚未找到可归属的新记录，`Pending` 表示已绑定提交 ID，`Ambiguous` 表示有多个候选。恢复时只读取记录。
 
-```js
-(function () {
-  var b = [].slice.call(document.querySelectorAll('button')).filter(function (x) {
-    return x.innerText.replace(/\s+/g, '') === '提交本题作答';
-  })[0];
-  if (!b) { return 'none'; }
-  b.id = 'pta-submit';
-  return JSON.stringify({ disabled: b.disabled });
-})()
-```
+## 多文件题
 
-判题结果用关键词轮询（比记类名稳）：
-
-```js
-(function () {
-  var t = document.body.innerText;
-  var keys = ['答案正确', '部分正确', '答案错误', '格式错误', '运行超时', '内存超限', '编译错误', '非零返回', '评测中', '等待评测', '排队中'];
-  return keys.filter(function (k) { return t.indexOf(k) >= 0; }).join('/');
-})()
-```
-
-`Wait-PtaVerdict` 每 2 秒轮询一次，直到出现终态关键词或超时。
-**「排队中，前方还有 N 个提交」是评测队列，不是失败**：此时点一次「刷新」再读，不要重复提交。
-
-- 结果详情里先看**第一个**失败用例的输入/期望/实际，别整段重写。
-- 部分正确通常是边界或格式问题（行尾空格、多组输入未读完）。
+- 文件树提供在线编辑时，先选题面指定的相对路径。实测题目以 `src/test.py` 为答案文件。只改目标文件，核对当前文件名、答案内容与提交按钮，再提交并去提交列表查对应记录。
+- 题面要求上传 ZIP 时，保持题面指定的目录结构。实测 `src/answer.py` 必须连同 `src/` 目录一起放进 ZIP。若把 `answer.py` 放在 ZIP 根目录，平台会拒绝。
+- 上传弹层先点「上传答题压缩包」，再点「选择文件」。等待平台确认文件结构，核对文件名并关闭成功提示，提交按钮启用后才点击。
 
 ## 提交前自检
 

@@ -14,12 +14,12 @@ agent 命令 ──(命名管道 / ws 52800)──> bsk daemon ──(ws)──>
 - daemon 的命名管道只允许**创建它的账号**访问。agent 沙箱（受限令牌 / 另一个账号）会得到
   `拒绝访问 (os error 5)`。此时不要重试，换执行上下文。
 - 前台 daemon 会因空闲退出（默认 10 分钟）；`bsk session` 默认 5 分钟空闲杀会话。
-  长任务用 `--daemon-idle 2h`、`session start --session-idle 30m`。
+  长任务用 daemon 启动参数 `--daemon-idle 2h --session-idle 30m`。
 
 ## 2. 会话与标签页
 
 ```powershell
-bsk session start --session-idle 30m --json     # -> session_id
+bsk session start --json     # -> session_id
 bsk tab list --scope user --session <sid> --json
 bsk tab borrow <tabId> --session <sid> --json   # 把用户标签页借进 Agent Window
 bsk tab return <tabId> --session <sid> --json   # 用完必须还
@@ -101,7 +101,7 @@ items.find(i => i.innerText.trim() === '男').click();
 bsk status --json
 bsk doctor --json
 bsk update --check --json
-bsk session start --session-idle 30m --json
+bsk session start --json
 bsk navigate <url> --session $s --json
 bsk wait-for-element <css> --session $s --timeout 25s --json
 bsk cooperate sync --session $s --json
