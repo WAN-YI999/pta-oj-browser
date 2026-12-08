@@ -11,6 +11,7 @@ cases.json 格式：
 """
 import argparse
 import json
+import math
 import subprocess
 import sys
 
@@ -19,8 +20,6 @@ def norm(text):
     lines = [line.rstrip() for line in text.replace("\r\n", "\n").split("\n")]
     while lines and lines[-1] == "":
         lines.pop()
-    while lines and lines[0] == "":
-        lines.pop(0)
     return "\n".join(lines)
 
 
@@ -32,7 +31,7 @@ def run_one(cmd, data, timeout):
         )
         return p.returncode, p.stdout or "", p.stderr or ""
     except subprocess.TimeoutExpired:
-        return -1, "", "TIMEOUT"
+        return None, "", ""
 
 
 def main():
@@ -43,23 +42,37 @@ def main():
     ap.add_argument("--timeout", type=float, default=5.0)
     args = ap.parse_args()
 
-    with open(args.cases, "r", encoding="utf-8") as f:
-        cases = json.load(f)
+    if args.timeout <= 0 or not math.isfinite(args.timeout):
+        ap.error("--timeout must be finite and positive")
+    try:
+        with open(args.cases, "r", encoding="utf-8-sig") as f:
+            cases = json.load(f)
+    except (OSError, ValueError) as error:
+        ap.error(str(error))
+    if not isinstance(cases, list) or not cases:
+        ap.error("cases.json must contain at least one case")
+    for index, case in enumerate(cases, 1):
+        if not isinstance(case, dict) or not all(isinstance(case.get(key), str) for key in ("in", "out")):
+            ap.error(f"case {index} must have string fields 'in' and 'out'")
 
     cmd = [args.python, args.solution]
     passed = 0
     for i, case in enumerate(cases, 1):
         code, out, err = run_one(cmd, case.get("in", ""), args.timeout)
-        ok = norm(out) == norm(case.get("out", ""))
+        expected = norm(case.get("out", ""))
+        actual = norm(out)
+        ok = code == 0 and actual == expected
         passed += 1 if ok else 0
         print("case %d: %s" % (i, "PASS" if ok else "FAIL"))
         if not ok:
-            if code == -1:
+            if code is None:
                 print("  timeout after %ss" % args.timeout)
+            elif code != 0:
+                print("  exit code:", code)
             if err.strip():
                 print("  stderr:", err.strip().splitlines()[-1][:200])
-            print("  expect:", repr(norm(case.get("out", ""))[:300]))
-            print("  actual:", repr(norm(out)[:300]))
+            print("  expect:", repr(expected[:300]))
+            print("  actual:", repr(actual[:300]))
 
     total = len(cases)
     print("\n%d/%d passed" % (passed, total))
